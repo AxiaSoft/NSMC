@@ -39,6 +39,24 @@ __doc__ = """
 3) نقطه ورود هوشمند run_bot: روی kurigram از asyncio.run(main()) استفاده می‌کند،
    چون app.run() در kurigram آرگومان پوزیشنال نمی‌گیرد.
 4) منوی «🧩 سازگاری پایتون و کتابخانه» با دستور /compat و گزارش خودکار به پیوی اونر.
+5) اجرای فایل با «bash bot.py» یا «sh bot.py» هم ممکن شد (بازنقش خودکار به پایتون)،
+   به‌همراه لانچرهای run.sh و run.bat و خودآزمون tests/selftest.py.
+
+تغییرات نسخه ۴.۲.۰ (رفع باگ «قفل اد»):
+1) رفع نفوذ از لینک دعوت: پیش از این وقتی سقف اد روی ۰ (قفل کامل) بود، فقط جلوی
+   «اد شدن از مخاطبین» گرفته می‌شد و کاربران آزادانه با لینک دعوت وارد می‌شدند.
+   حالا ورود با لینک هم هنگام قفل مسدود و کاربر حذف می‌شود (قابل تنظیم).
+2) حذف واقعی و ماندگار: اخراج (Kick) دیگر «بن + آن‌بن فوری» بدون تأخیر نیست؛
+   بین بن و آن‌بن یک فاصلهٔ قابل تنظیم گذاشته می‌شود و سپس با get_chat_member بررسی
+   می‌شود که کاربر واقعاً از گروه بیرون رفته باشد. اگر هنوز بود، به بن دائمی
+   ارتقا می‌یابد؛ در ورود دوم نیز به‌صورت خودکار بن دائمی اعمال می‌شود.
+3) گزارش صادقانه: لاگ «کاربر اخراج شده» دیگر بدون بررسی نتیجه نوشته نمی‌شود.
+   نتیجه واقعی هر حذف (موفق/ناموفق + دلیل تلگرامی مثل UserAdminInvalid یا
+   ChatAdminRequired) در لاگ پیوی اونر ثبت می‌شود.
+4) دسترسی دعوت ادکننده: هنگام قفل، دسترسی «دعوت کاربر» از کسی که عضو اضافه کرده
+   گرفته می‌شود و با یک دکمه قابل بازگردانی است.
+5) منوی جدید «🔒 تنظیمات قفل اد» + امکان بستن «دعوت» در مجوزهای پیش‌فرض خود گروه
+   (قوی‌ترین حالت قفل) برای همه گروه‌های شناخته‌شده.
 
 نحوه اجرا (خیلی مهم):
 - دستور درست:  python bot.py        (ترموکس/لینوکس)
@@ -140,7 +158,7 @@ logger = logging.getLogger("AntiRaidBot")
 # ---------------------------------------------------------------------------
 # ۲. ساختار تنظیمات پیش‌فرض (Default Config)
 # ---------------------------------------------------------------------------
-BOT_VERSION: str = "4.1.2"
+BOT_VERSION: str = "4.2.0"
 
 # ساختار تنظیمات پیش‌فرض (Default Config)
 # نکته: کلیدهای جدید نسخه ۴ به صورت «ادغام عمیق» با config.json موجود ترکیب می‌شوند،
@@ -192,6 +210,21 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "max_adds_per_day": 3,
         "violation_action": "warn",  # گزینه‌ها: "warn" (هشدار)، "kick" (اخراج موقت)، "ban" (بن دائم)
         "kick_added_on_violation": True,
+        # --- تنظیمات «قفل اد» (نسخه ۴.۲.۰) ---
+        # هنگام فعال بودن قفل (سقف = ۰)، ورود با لینک دعوت هم مسدود و کاربر حذف می‌شود
+        "lock_blocks_link_joins": True,
+        # اقدام هنگام قفل: "kick" (اخراج موقت) یا "ban" (مسدودسازی دائم)
+        "lock_action": "kick",
+        # گرفتن دسترسی «دعوت» از کسی که هنگام قفل، عضو اضافه می‌کند
+        "restrict_adder_on_lock": True,
+        # اگر کاربر حذف‌شده دوباره برگشت، بار دوم به‌جای Kick بن دائمی می‌شود
+        "lock_escalate_to_ban": True,
+        # قفل سراسری can_invite_users در مجوزهای پیش‌فرض خود گروه (قوی‌ترین حالت)
+        "lock_chat_invite_permission": False,
+        # بررسی واقعی حذف کاربر از گروه و بن دائم در صورت باقی ماندن او
+        "verify_removal": True,
+        # تأخیر بین بن و آن‌بن (ثانیه)؛ بدون آن ممکن است تلگرام اخراج را اعمال نکند
+        "kick_unban_delay": 1.2,
         "warning_text": (
             "⚠️ **هشدار امنیتی: نقض سقف مجاز افزودن عضو!**\n\n"
             "👤 **کاربر متخلف:** {user} (`{user_id}`)\n"
@@ -346,6 +379,14 @@ recent_events_cache: Dict[Tuple[int, int], float] = {}
 #                                 "by", "by_name", "reason", "time", "auto" } }
 ban_records: Dict[str, Dict[str, Any]] = {}
 
+# 🔒 کاربرانی که هنگام «قفل اد» دسترسی دعوتشان گرفته شده است (برای بازگردانی بعدی):
+# ساختار: { "chat_id:user_id": { "chat_id": int, "user_id": int, "name": str, "time": float } }
+lock_restricted_adders: Dict[str, Dict[str, Any]] = {}
+
+# 🔁 شمارش حذف‌های انجام‌شده هنگام «قفل اد» برای ارتقای خودکار Kick به Ban:
+# ساختار: { "chat_id:user_id": { "count": int, "time": float } }
+lock_removal_counts: Dict[str, Dict[str, Any]] = {}
+
 # ⌨️ ماشین حالت ورودی متنی پیوی اونر (برای بن دستی با آیدی/یوزرنیم):
 # ساختار: { admin_id_int: { "action": str, "chat_id": int, "started_at": float, "step": str } }
 pending_admin_input: Dict[int, Dict[str, Any]] = {}
@@ -434,6 +475,12 @@ def load_state() -> None:
         ban_records.clear()
         ban_records.update(migrate_legacy_keys(data.get("ban_records", {}) or {}))
 
+        lock_restricted_adders.clear()
+        lock_restricted_adders.update(migrate_legacy_keys(data.get("lock_restricted_adders", {}) or {}))
+
+        lock_removal_counts.clear()
+        lock_removal_counts.update(migrate_legacy_keys(data.get("lock_removal_counts", {}) or {}))
+
         # کشف خودکار گروه‌ها از رکوردهای پیشین جهت حفظ یکپارچگی
         for u in unverified_joins.values():
             cid = u.get("chat_id")
@@ -476,7 +523,9 @@ def save_state() -> None:
                 "unverified_joins": unverified_joins,
                 "user_add_history": user_add_history,
                 "link_join_history": link_join_history,
-                "ban_records": ban_records
+                "ban_records": ban_records,
+                "lock_restricted_adders": lock_restricted_adders,
+                "lock_removal_counts": lock_removal_counts
             }, f, ensure_ascii=False, indent=2)
         temp_state.replace(STATE_FILE)
     except Exception as e:
@@ -836,6 +885,105 @@ def unrestricted_chat_permissions() -> ChatPermissions:
     return ChatPermissions(can_send_messages=True)
 
 
+def build_chat_permissions(preferred: Dict[str, bool], fallback: Optional[Dict[str, bool]] = None) -> ChatPermissions:
+    """
+    ساخت آبجکت ChatPermissions به‌صورت سازگار با همه کتابخانه‌ها.
+
+    ابتدا `preferred` امتحان می‌شود؛ اگر امضای این نسخه کتابخانه آن کلیدواژه‌ها را
+    نپذیرفت (TypeError)، کلیدواژه‌های ناشناخته حذف و دوباره تلاش می‌شود.
+    """
+    candidates: List[Dict[str, bool]] = [dict(preferred or {})]
+    if fallback:
+        candidates.append(dict(fallback))
+    for kwargs in candidates:
+        if not kwargs:
+            continue
+        try:
+            return ChatPermissions(**kwargs)
+        except TypeError:
+            pass
+        except Exception as exc:
+            logger.debug(f"ساخت ChatPermissions ناموفق بود: {exc}")
+
+    # آخرین تلاش: فقط کلیدواژه‌هایی که این نسخه کتابخانه واقعاً می‌شناسد
+    try:
+        accepted = set(inspect.signature(ChatPermissions.__init__).parameters) - {"self"}
+        filtered = {k: v for k, v in (preferred or {}).items() if k in accepted}
+        if filtered:
+            return ChatPermissions(**filtered)
+    except Exception as exc:
+        logger.debug(f"غربال‌گری کلیدواژه‌های ChatPermissions ناموفق بود: {exc}")
+    return ChatPermissions(can_send_messages=True)
+
+
+def permissions_kwargs(source: Any, override: Optional[Dict[str, bool]] = None) -> Dict[str, bool]:
+    """
+    کپی همه دسترسی‌های بولین یک آبجکت ChatPermissions (برای بازسازی بدون دست‌کاری بقیه موارد).
+    فیلدهای None نادیده گرفته می‌شوند تا وضعیت فعلی کاربر عوض نشود.
+    """
+    kwargs: Dict[str, bool] = {}
+    if source is not None:
+        for attr in dir(source):
+            if attr.startswith("can_") and not callable(getattr(source, attr, None)):
+                value = getattr(source, attr, None)
+                if isinstance(value, bool):
+                    kwargs[attr] = value
+    if override:
+        kwargs.update(override)
+    return kwargs
+
+
+def invite_locked_permissions(base: Any = None) -> ChatPermissions:
+    """دسترسی‌هایی که فقط «دعوت کاربر» را می‌بندند و بقیه دسترسی‌ها دست‌نخورده می‌مانند"""
+    kwargs = permissions_kwargs(base, {"can_invite_users": False})
+    return build_chat_permissions(kwargs, {"can_invite_users": False})
+
+
+def invite_open_permissions(base: Any = None) -> ChatPermissions:
+    """دسترسی‌هایی که «دعوت کاربر» را دوباره باز می‌کنند (بقیه موارد دست‌نخورده)"""
+    kwargs = permissions_kwargs(base, {"can_invite_users": True})
+    return build_chat_permissions(kwargs, unrestricted_permissions_dict())
+
+
+def unrestricted_permissions_dict() -> Dict[str, bool]:
+    """نسخه دیکشنری دسترسی کامل (برای استفاده در سازنده سازگار)"""
+    legacy = dict(
+        can_send_messages=True,
+        can_send_media_messages=True,
+        can_send_other_messages=True,
+        can_add_web_page_previews=True,
+        can_send_polls=True,
+        can_invite_users=True,
+    )
+    modern = dict(
+        can_send_messages=True,
+        can_add_web_page_previews=True,
+        can_send_polls=True,
+        can_invite_users=True,
+        can_send_audios=True,
+        can_send_docs=True,
+        can_send_games=True,
+        can_send_gifs=True,
+        can_send_inline=True,
+        can_send_photos=True,
+        can_send_plain=True,
+        can_send_roundvideos=True,
+        can_send_stickers=True,
+        can_send_videos=True,
+        can_send_voices=True,
+    )
+    try:
+        accepted = set(inspect.signature(ChatPermissions.__init__).parameters) - {"self"}
+    except Exception:
+        accepted = set(legacy) | set(modern)
+    merged = {k: v for k, v in modern.items() if k in accepted}
+    for k, v in legacy.items():
+        if k in accepted and k not in merged:
+            merged[k] = v
+    return merged or {"can_send_messages": True}
+
+
+
 # ---------------------------------------------------------------------------
 # دسترسی یکدست به اطلاعات پیام فورواردشده (سازگار با forward_origin و فیلدهای قدیمی)
 # ---------------------------------------------------------------------------
@@ -1111,37 +1259,343 @@ async def auto_delete_message(client: Client, chat_id: int, message_id: int, del
         pass
 
 # ---------------------------------------------------------------------------
-# ۷. منطق کپچا، تایمر اخراج و لغو کپچا (Captcha & Timeout Logic)
+# ۷. ابزارهای «حذف واقعی» عضو از گروه (نسخه ۴.۲.۰)
 # ---------------------------------------------------------------------------
-async def kick_member(client: Client, chat_id: int, user_id: int) -> bool:
-    """
-    اخراج موقت (Kick) یک عضو: ابتدا بن و بلافاصله آن‌بن تا کاربر بتواند بعداً دوباره وارد شود.
-    خروجی: True در صورت موفقیت.
-    """
+# مشکل نسخه‌های قبل: ربات بن + آن‌بن را بدون فاصله و بدون بررسی نتیجه اجرا می‌کرد و
+# سپس در لاگ می‌نوشت «کاربر اخراج شد». در عمل ممکن بود تلگرام اخراج را اعمال نکند
+# (یا ربات دسترسی لازم را نداشته باشد) ولی گزارش «موفق» ارسال می‌شد.
+# راه‌حل این نسخه:
+#   ۱) تأخیر کوتاه بین بن و آن‌بن تا اخراج قطعاً اعمال شود
+#   ۲) بررسی واقعی وضعیت کاربر با get_chat_member پس از اقدام
+#   ۳) اگر کاربر هنوز در گروه بود، بن دائمی به عنوان راه‌حل قطعی
+#   ۴) گزارش صادقانه نتیجه (موفق/ناموفق + دلیل) در لاگ پیوی اونر
+
+
+def is_add_lock_active() -> bool:
+    """آیا «قفل کامل افزودن عضو» فعال است؟ (ماژول ضد اد روشن + سقف مجاز = ۰)"""
+    if not config.get("modules", {}).get("anti_add", True):
+        return False
     try:
-        await client.ban_chat_member(chat_id, user_id)
-        await client.unban_chat_member(chat_id, user_id)
-        logger.info(f"کاربر {user_id} از گروه {chat_id} اخراج (Kick) شد.")
-        return True
-    except FloodWait as e:
-        wait = min(int(getattr(e, "value", 5) or 5), 60)
-        logger.warning(f"FloodWait در اخراج کاربر {user_id}؛ انتظار {wait} ثانیه")
-        await asyncio.sleep(wait)
+        return int(config.get("anti_add", {}).get("max_adds_per_day", 3)) == 0
+    except (TypeError, ValueError):
+        return False
+
+
+def get_lock_action() -> str:
+    """اقدام تنبیهی هنگام فعال بودن قفل اد: kick یا ban"""
+    act = str(get_setting("anti_add", "lock_action", "kick") or "kick").strip().lower()
+    return act if act in ("kick", "ban") else "kick"
+
+
+def removal_verification_enabled() -> bool:
+    """آیا پس از حذف، وضعیت کاربر واقعاً از تلگرام بررسی شود؟"""
+    return bool(get_setting("anti_add", "verify_removal", True))
+
+
+def kick_unban_delay_seconds() -> float:
+    """فاصله زمانی بین بن و آن‌بن (ثانیه) تا تلگرام اخراج را قطعی اعمال کند"""
+    try:
+        return max(0.0, min(10.0, float(get_setting("anti_add", "kick_unban_delay", 1.2))))
+    except (TypeError, ValueError):
+        return 1.2
+
+
+async def is_member_gone(client: Client, chat_id: int, user_id: int) -> Tuple[bool, str]:
+    """
+    بررسی واقعی اینکه کاربر دیگر عضو گروه نیست.
+    خروجی: (آیا حذف شده است، توضیح خوانا)
+    """
+    member, err = await get_member_status(client, chat_id, user_id)
+    if member is None:
+        if err in ("LEFT", "INVALID"):
+            return True, "🚪 دیگر عضو گروه نیست"
+        return False, f"❓ بررسی وضعیت ناموفق بود ({err})"
+
+    status = getattr(member, "status", None)
+    if status in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED):
+        label = "⛔ بن شده" if status == ChatMemberStatus.BANNED else "🚪 خارج شده"
+        return True, label
+    return False, f"⚠️ هنوز در گروه است ({STATUS_LABELS.get(status, status)})"
+
+
+async def confirm_member_gone(
+    client: Client,
+    chat_id: int,
+    user_id: int,
+    settle_seconds: float = 0.8
+) -> Tuple[bool, str]:
+    """
+    بررسی دوبارهٔ حذف کاربر: تلگرام گاهی چند لحظه طول می‌کشد تا وضعیت عضویت را
+    به‌روز کند. بدون این مکث کوتاه، ممکن است کاربرِ واقعاً اخراج‌شده «حاضر» دیده شود
+    و ربات بی‌دلیل او را بن دائمی کند.
+    """
+    gone, detail = await is_member_gone(client, chat_id, user_id)
+    if gone or settle_seconds <= 0:
+        return gone, detail
+    await asyncio.sleep(settle_seconds)
+    return await is_member_gone(client, chat_id, user_id)
+
+
+async def ban_member_with_retry(client: Client, chat_id: int, user_id: int) -> Tuple[bool, str]:
+    """بن کردن کاربر با مدیریت FloodWait و ترجمه خطاها به متن خوانا"""
+    for attempt in (1, 2):
         try:
             await client.ban_chat_member(chat_id, user_id)
+            return True, ""
+        except FloodWait as e:
+            wait = min(int(getattr(e, "value", 5) or 5), 60)
+            logger.warning(f"FloodWait در بن کاربر {user_id} (تلاش {attempt})؛ انتظار {wait} ثانیه")
+            await asyncio.sleep(wait)
+            continue
+        except UserAdminInvalid:
+            return False, "❌ تلگرام اجازه بن این کاربر را به ربات نداد (UserAdminInvalid)"
+        except ChatAdminRequired:
+            return False, "❌ ربات دسترسی ادمین «Ban Users / Restrict Members» را ندارد"
+        except (UserIdInvalid, PeerIdInvalid):
+            return False, "❌ آیدی کاربر نامعتبر یا برای ربات ناشناخته است"
+        except RPCError as e:
+            return False, f"❌ خطای تلگرام: {e}"
+        except Exception as e:
+            return False, f"❌ خطای غیرمنتظره: {e}"
+    return False, "❌ پس از انتظار FloodWait هم بن کاربر ناموفق بود"
+
+
+async def remove_member(
+    client: Client,
+    chat_id: int,
+    user_id: int,
+    mode: str = "kick",
+    verify: Optional[bool] = None
+) -> Tuple[bool, str]:
+    """
+    حذف واقعی و تأییدشده یک کاربر از گروه.
+
+    mode="kick" → بن + (تأخیر) + آن‌بن؛ اگر کاربر ماند، بن دائمی
+    mode="ban"  → بن دائمی
+    خروجی: (موفقیت واقعی، توضیح قابل نمایش در لاگ)
+    """
+    mode = str(mode or "kick").strip().lower()
+    if mode not in ("kick", "ban"):
+        mode = "kick"
+    do_verify = removal_verification_enabled() if verify is None else bool(verify)
+
+    ok, err = await ban_member_with_retry(client, chat_id, user_id)
+    if not ok:
+        logger.error(f"حذف کاربر {user_id} از گروه {chat_id} ناموفق بود: {err}")
+        return False, err or "بن کاربر ناموفق بود"
+
+    if mode == "ban":
+        if not do_verify:
+            return True, "⛔ بن دائمی ارسال شد (بدون بررسی)"
+        gone, detail = await confirm_member_gone(client, chat_id, user_id)
+        if gone:
+            return True, f"⛔ بن دائمی تأیید شد — {detail}"
+        # تلاش دوم برای بن دائمی
+        ok2, err2 = await ban_member_with_retry(client, chat_id, user_id)
+        gone2, detail2 = await confirm_member_gone(client, chat_id, user_id)
+        if gone2:
+            return True, f"⛔ بن دائمی در تلاش دوم تأیید شد — {detail2}"
+        extra = f" | {err2}" if err2 else ""
+        logger.error(f"بن کاربر {user_id} در گروه {chat_id} اعمال نشد: {detail2 or detail}{extra}")
+        return False, f"❌ بن ثبت شد ولی کاربر هنوز در گروه است — {detail2 or detail}{extra}"
+
+    # --- حالت Kick ---
+    delay = kick_unban_delay_seconds()
+    if delay > 0:
+        await asyncio.sleep(delay)
+    try:
+        await client.unban_chat_member(chat_id, user_id)
+    except FloodWait as e:
+        wait = min(int(getattr(e, "value", 5) or 5), 60)
+        await asyncio.sleep(wait)
+        try:
             await client.unban_chat_member(chat_id, user_id)
-            return True
         except Exception as e2:
-            logger.error(f"خطا در اخراج کاربر {user_id} پس از FloodWait: {e2}")
-            return False
-    except RPCError as e:
-        logger.error(f"خطا در اخراج کاربر {user_id}: {e}")
-        return False
+            logger.warning(f"آن‌بن کاربر {user_id} پس از FloodWait ناموفق بود: {e2}")
     except Exception as e:
-        logger.error(f"خطای غیرمنتظره در اخراج کاربر {user_id}: {e}")
-        return False
+        # آن‌بن ناموفق یعنی کاربر «بن» می‌ماند؛ یعنی عملاً از گروه بیرون رفته است
+        logger.warning(f"خطا در آن‌بن کاربر {user_id} (کاربر بن می‌ماند): {e}")
+
+    if not do_verify:
+        return True, "👢 اخراج (Kick) ارسال شد (بدون بررسی)"
+
+    gone, detail = await confirm_member_gone(client, chat_id, user_id)
+    if gone:
+        return True, f"👢 اخراج تأیید شد — {detail}"
+
+    # کاربر هنوز در گروه است → بن دائمی؛ تنها راه قطعی حذف
+    logger.warning(
+        f"اخراج (Kick) کاربر {user_id} در گروه {chat_id} اثر نکرد ({detail})؛ "
+        f"به بن دائمی ارتقا داده می‌شود."
+    )
+    ok2, err2 = await ban_member_with_retry(client, chat_id, user_id)
+    gone2, detail2 = await confirm_member_gone(client, chat_id, user_id)
+    if gone2:
+        return True, f"⛔ اخراج با Kick ممکن نشد؛ کاربر به‌صورت دائم حذف شد — {detail2}"
+    extra = f" | {err2}" if err2 else ""
+    logger.error(f"حذف کاربر {user_id} از گروه {chat_id} به هیچ روشی ممکن نشد: {detail2 or detail}{extra}")
+    return False, f"❌ کاربر حذف نشد و هنوز در گروه است — {detail2 or detail}{extra}"
 
 
+async def kick_member(client: Client, chat_id: int, user_id: int) -> bool:
+    """
+    اخراج موقت (Kick) یک عضو: بن + تأخیر کوتاه + آن‌بن، همراه با بررسی واقعی نتیجه.
+    اگر کاربر پس از Kick هنوز در گروه باشد، به بن دائمی ارتقا می‌یابد.
+    خروجی: True فقط وقتی کاربر واقعاً از گروه حذف شده باشد.
+    """
+    ok, detail = await remove_member(client, chat_id, user_id, mode="kick")
+    if ok:
+        logger.info(f"کاربر {user_id} از گروه {chat_id} اخراج شد — {detail}")
+    else:
+        logger.error(f"اخراج کاربر {user_id} از گروه {chat_id} ناموفق بود — {detail}")
+    return ok
+
+
+async def enforce_lock_removal(client: Client, chat_id: int, user_id: int) -> Tuple[bool, str, str]:
+    """
+    حذف کاربر هنگام فعال بودن «قفل اد»، با ارتقای خودکار:
+    بار اول طبق تنظیم (معمولاً Kick) و اگر کاربر دوباره برگشت، بار دوم بن دائمی.
+    خروجی: (موفقیت، توضیح خوانا، حالت انجام‌شده)
+    """
+    mode = get_lock_action()
+    key = member_key(chat_id, user_id)
+    now = time.time()
+    record = lock_removal_counts.get(key) or {}
+    count = int(record.get("count", 0)) + 1 if now - float(record.get("time", 0)) < 86400 else 1
+
+    if mode == "kick" and count >= 2 and bool(get_setting("anti_add", "lock_escalate_to_ban", True)):
+        mode = "ban"
+
+    ok, detail = await remove_member(client, chat_id, user_id, mode=mode)
+
+    lock_removal_counts[key] = {"count": count, "time": now}
+    save_state()
+
+    if count > 1:
+        detail = f"{detail} — تلاش شماره {count} در ۲۴ ساعت گذشته"
+    return ok, detail, mode
+
+
+async def restrict_adder_invite(
+    client: Client,
+    chat_id: int,
+    user_id: int,
+    name: str = ""
+) -> Tuple[bool, str]:
+    """
+    گرفتن دسترسی «دعوت از لینک/افزودن مخاطب» از کاربری که هنگام قفل اد، عضو اضافه کرده است.
+    این کار جلوی اد کردن‌های بعدی همان فرد را می‌گیرد (بدون اخراج او).
+    """
+    if is_protected_user(user_id):
+        return False, "کاربر در لیست مدیران مجاز ربات است؛ دسترسی‌اش گرفته نشد"
+
+    # دسترسی‌های فعلی کاربر خوانده می‌شود تا فقط «دعوت» بسته شود و بقیه موارد تغییر نکند
+    member, _err = await get_member_status(client, chat_id, user_id)
+    base = getattr(member, "permissions", None) if member is not None else None
+    locked = invite_locked_permissions(base)
+
+    try:
+        await client.restrict_chat_member(chat_id, user_id, locked)
+    except FloodWait as e:
+        wait = min(int(getattr(e, "value", 5) or 5), 60)
+        await asyncio.sleep(wait)
+        try:
+            await client.restrict_chat_member(chat_id, user_id, locked)
+        except Exception as e2:
+            return False, f"محدودسازی پس از FloodWait ناموفق بود: {e2}"
+    except ChatAdminRequired:
+        return False, "ربات دسترسی «Restrict Members» را ندارد"
+    except UserAdminInvalid:
+        return False, "این کاربر ادمین/مالک گروه است؛ تلگرام اجازه محدودسازی او را به ربات نداد"
+    except Exception as e:
+        return False, f"خطا در محدودسازی: {e}"
+
+    key = member_key(chat_id, user_id)
+    lock_restricted_adders[key] = {
+        "chat_id": chat_id,
+        "user_id": user_id,
+        "name": name or "",
+        "time": time.time()
+    }
+    save_state()
+    return True, "🔒 دسترسی دعوت او گرفته شد"
+
+
+async def restore_restricted_adders(client: Client) -> Tuple[int, int, List[str]]:
+    """
+    بازگردانی دسترسی دعوت همه کاربرانی که هنگام قفل اد محدود شده بودند.
+    خروجی: (تعداد موفق، تعداد ناموفق، لیست خطاها)
+    """
+    ok_count = 0
+    fail_count = 0
+    errors: List[str] = []
+    for key in list(lock_restricted_adders.keys()):
+        item = lock_restricted_adders.get(key) or {}
+        chat_id = item.get("chat_id")
+        user_id = item.get("user_id")
+        if not chat_id or not user_id:
+            lock_restricted_adders.pop(key, None)
+            continue
+        member, _err = await get_member_status(client, int(chat_id), int(user_id))
+        if member is None:
+            # کاربر دیگر در گروه نیست؛ رکورد بی‌فایده پاک می‌شود
+            lock_restricted_adders.pop(key, None)
+            ok_count += 1
+            continue
+        base = getattr(member, "permissions", None)
+        try:
+            await client.restrict_chat_member(int(chat_id), int(user_id), invite_open_permissions(base))
+            lock_restricted_adders.pop(key, None)
+            ok_count += 1
+        except Exception as e:
+            fail_count += 1
+            errors.append(f"`{user_id}` در `{chat_id}`: {e}")
+    save_state()
+    return ok_count, fail_count, errors
+
+
+async def set_chat_invite_permission(client: Client, chat_id: int, allowed: bool) -> Tuple[bool, str]:
+    """
+    تغییر دسترسی «دعوت» در **مجوزهای پیش‌فرض خود گروه** (بدون دست‌کاری سایر مجوزها).
+    قوی‌ترین روش بستن راه اد کردن عضو توسط اعضای عادی.
+    """
+    try:
+        chat = await client.get_chat(chat_id)
+    except Exception as e:
+        return False, f"خواندن اطلاعات گروه ناموفق بود: {e}"
+
+    perms = getattr(chat, "permissions", None)
+    kwargs = permissions_kwargs(perms, {"can_invite_users": bool(allowed)})
+    new_perms = build_chat_permissions(kwargs, {"can_invite_users": bool(allowed)})
+
+    try:
+        await client.set_chat_permissions(chat_id, new_perms)
+        return True, ""
+    except ChatAdminRequired:
+        return False, "ربات دسترسی تغییر مجوزهای گروه را ندارد"
+    except Exception as e:
+        return False, f"خطا در تنظیم مجوزهای پیش‌فرض گروه: {e}"
+
+
+async def apply_chat_invite_lock(client: Client, allowed: bool) -> Tuple[int, List[str]]:
+    """اعمال قفل/بازکردن سراسری دعوت روی همه گروه‌های شناخته‌شده"""
+    done = 0
+    failures: List[str] = []
+    for cid_str, ginfo in list(known_groups.items()):
+        cid = _to_int(cid_str, 0) or (ginfo or {}).get("id")
+        if not cid:
+            continue
+        ok, err = await set_chat_invite_permission(client, int(cid), allowed)
+        if ok:
+            done += 1
+        else:
+            failures.append(f"{group_title(int(cid))}: {err}")
+    return done, failures
+
+
+# ---------------------------------------------------------------------------
+# ۷.۵. منطق کپچا، تایمر اخراج و لغو کپچا (Captcha & Timeout Logic)
+# ---------------------------------------------------------------------------
 def cancel_pending_captcha(chat_id: Any, user_id: Any) -> bool:
     """
     لغو تایمر کپچا و حذف کاربر از صف اعضای تأیید نشده.
@@ -1193,7 +1647,7 @@ async def captcha_timeout_worker(client: Client, chat_id: int, user_id: int, mes
         logger.error(f"خطای پیش‌بینی‌نشده در تایمر کپچا: {e}")
 
 # ---------------------------------------------------------------------------
-# ۷.۵. ثبت و رهگیری لینک‌های دعوت (Invite Links Tracker)
+# ۷.۶. ثبت و رهگیری لینک‌های دعوت (Invite Links Tracker)
 # ---------------------------------------------------------------------------
 group_owner_cache: Dict[int, User] = {}
 
@@ -1342,6 +1796,32 @@ async def process_member_join_or_add(
         # ثبت لینک و دریافت توضیحات لاگ
         link_log_details = await record_invite_link_join(client, chat_id, member, invite_link)
 
+        # 🔒 رفع باگ نسخه ۴.۱.x: «قفل اد» تا پیش از این فقط جلوی اد شدن از مخاطبین را
+        # می‌گرفت و ورود با لینک دعوت کاملاً آزاد بود. حالا اگر قفل فعال باشد،
+        # ورود با لینک هم مسدود و کاربر واقعاً از گروه حذف می‌شود.
+        if is_add_lock_active() and bool(get_setting("anti_add", "lock_blocks_link_joins", True)) \
+                and not is_member_admin and not is_protected_user(member.id):
+            ok, detail, lock_mode = await enforce_lock_removal(client, chat_id, member.id)
+            if ok:
+                logger.info(f"ورود با لینک هنگام قفل اد مسدود شد: {member.id} در {chat_id} — {detail}")
+            else:
+                logger.error(f"حذف ورود لینکی هنگام قفل اد ناموفق بود: {member.id} در {chat_id} — {detail}")
+            await send_log(
+                (
+                    "🔗⛔ **ورود با لینک دعوت هنگام «قفل اد» مسدود شد**\n" if ok
+                    else "🔗🚨 **ورود با لینک دعوت هنگام «قفل اد» — حذف کاربر ناموفق بود!**\n"
+                )
+                + f"👤 کاربر: {member.mention} (`{member.id}`)\n"
+                f"💬 گروه: {group_title(chat_id)} (`{chat_id}`)"
+                f"{link_log_details}\n"
+                f"⚡ اقدام: {'بن دائمی' if lock_mode == 'ban' else 'اخراج'}\n"
+                f"📋 نتیجه واقعی: {detail}"
+                + ("" if ok else
+                   "\n🛠️ برای رفع: ربات را ادمین کنید و تیک «Ban Users» و «Restrict Members» "
+                   "را بزنید، یا لینک دعوت را با 🚨 Panic باطل کنید.")
+            )
+            return
+
         if config.get("modules", {}).get("captcha", True) and not is_member_admin:
             # ۱. محدود کردن موقت دسترسی ارسال پیام تا زمان حل کپچا
             try:
@@ -1441,14 +1921,49 @@ async def process_member_join_or_add(
     # ۳. بررسی قفل بودن کامل اد کردن (اگر سقف اد روی ۰ تنظیم شده باشد)
     max_limit = int(config.get("anti_add", {}).get("max_adds_per_day", 3))
     if max_limit == 0 and config.get("modules", {}).get("anti_add", True):
-        # افزودن عضو از مخاطبین کاملاً قفل است! عضو جدید فوراً اخراج می‌شود
-        await kick_member(client, chat_id, member.id)
+        # 🔒 افزودن عضو از مخاطبین کاملاً قفل است
+        if is_protected_user(member.id):
+            await send_log(
+                f"⛔ **قفل اد فعال است، اما کاربر اضافه‌شده جزو مدیران مجاز است**\n"
+                f"👑 کاربر معاف: {member.mention} (`{member.id}`)\n"
+                f"👤 اضافه کننده: {inviter.mention} (`{inviter.id}`)\n"
+                f"💬 گروه: {group_title(chat_id)} (`{chat_id}`)"
+            )
+            return
+
+        # رفع باگ: نتیجه واقعی حذف بررسی و در لاگ گزارش می‌شود (پیش از این همیشه
+        # «کاربر اخراج شده» نوشته می‌شد حتی وقتی اخراج انجام نشده بود)
+        ok, detail, lock_mode = await enforce_lock_removal(client, chat_id, member.id)
+        if ok:
+            logger.info(f"جلوگیری از افزودن عضو هنگام قفل اد: {member.id} در {chat_id} — {detail}")
+        else:
+            logger.error(f"حذف عضو اضافه‌شده هنگام قفل اد ناموفق بود: {member.id} در {chat_id} — {detail}")
+
+        # گرفتن دسترسی دعوت از کسی که هنگام قفل، عضو اضافه کرده است
+        restrict_note = ""
+        if bool(get_setting("anti_add", "restrict_adder_on_lock", True)):
+            r_ok, r_detail = await restrict_adder_invite(
+                client, chat_id, inviter.id, name=inviter.first_name or ""
+            )
+            restrict_note = f"\n🔐 دسترسی اضافه‌کننده: {r_detail}"
+            if not r_ok:
+                logger.warning(f"گرفتن دسترسی دعوت از {inviter.id} در {chat_id} ناموفق بود: {r_detail}")
+
         # ارسال لاگ به پیوی ادمین (سکوت کامل در گروه)
         await send_log(
-            f"⛔ **جلوگیری از افزودن عضو (قفل اد فعال است)**\n"
-            f"👤 دعوت کننده: {inviter.mention} (`{inviter.id}`)\n"
-            f"👥 کاربر اخراج شده: {member.mention} (`{member.id}`)\n"
-            f"💬 گروه: {group_title(chat_id)} (`{chat_id}`)"
+            (
+                "⛔ **جلوگیری از افزودن عضو (قفل اد فعال است)**\n" if ok
+                else "🚨 **افزودن عضو هنگام «قفل اد» — حذف کاربر ناموفق بود!**\n"
+            )
+            + f"👤 دعوت کننده: {inviter.mention} (`{inviter.id}`)\n"
+            f"👥 کاربر اضافه‌شده: {member.mention} (`{member.id}`)\n"
+            f"💬 گروه: {group_title(chat_id)} (`{chat_id}`)\n"
+            f"⚡ اقدام: {'بن دائمی' if lock_mode == 'ban' else 'اخراج'}"
+            f"{restrict_note}\n"
+            f"📋 نتیجه واقعی: {detail}"
+            + ("" if ok else
+               "\n🛠️ برای رفع: ربات را ادمین کنید و تیک «Ban Users» و «Restrict Members» "
+               "را بزنید؛ جای ربات در لیست ادمین‌ها باید بالاتر از کاربر هدف باشد.")
         )
         return
 
@@ -1551,22 +2066,22 @@ async def process_member_join_or_add(
             action_desc = ""
 
             if action == "kick":
-                ok = await kick_member(client, chat_id, inviter.id)
-                action_desc = "اخراج موقت اد کننده (Kick)" if ok else "خطا در اخراج اد کننده"
+                ok, detail = await remove_member(client, chat_id, inviter.id, mode="kick")
+                action_desc = f"اخراج موقت اد کننده (Kick) — {detail}" if ok else f"خطا در اخراج اد کننده — {detail}"
             elif action == "ban":
-                try:
-                    await client.ban_chat_member(chat_id, inviter.id)
-                    action_desc = "مسدودسازی دائمی اد کننده (Ban)"
-                except Exception as e:
-                    action_desc = f"خطا در بن: {e}"
+                ok, detail = await remove_member(client, chat_id, inviter.id, mode="ban")
+                action_desc = f"مسدودسازی دائمی اد کننده (Ban) — {detail}" if ok else f"خطا در بن اد کننده — {detail}"
             else:
                 action_desc = "فقط ثبت اخطار (بدون اخراج)"
 
             # اخراج عضو اضافه شده هنگام تخلف جهت جلوگیری از انباشت اکانت فیک
             kick_added_setting = config.get("anti_add", {}).get("kick_added_on_violation", True)
             if kick_added_setting:
-                if await kick_member(client, chat_id, member.id):
-                    action_desc += " + اخراج عضو اضافه شده"
+                ok_added, detail_added = await remove_member(client, chat_id, member.id, mode="kick")
+                action_desc += (
+                    f" + اخراج عضو اضافه شده ({detail_added})" if ok_added
+                    else f" + ❌ حذف عضو اضافه‌شده ناموفق بود ({detail_added})"
+                )
 
             # تهیه لیست فرمت‌شده از اعضای اد شده توسط این فرد
             lines = []
@@ -3035,11 +3550,19 @@ def build_params_menu() -> Tuple[str, InlineKeyboardMarkup]:
     retention_hours = config.get("sweep", {}).get("retention_hours", 24)
     page_size = get_setting("moderation", "banned_page_size", 5)
 
+    link_blocked = bool(get_setting("anti_add", "lock_blocks_link_joins", True))
+    lock_note = (
+        "⛔ قفل فعال — ورود با لینک هم مسدود است" if (max_limit == 0 and link_blocked)
+        else "⛔ قفل فعال — ⚠️ ورود با لینک آزاد است" if max_limit == 0
+        else f"🟢 باز — ورود با لینک: {'مسدود هنگام قفل' if link_blocked else 'آزاد'}"
+    )
+
     text = (
         f"🛠️ **تنظیم پارامترها و سقف‌های امنیتی**\n"
         f"{SEP}\n"
         f"⏱️ مهلت حل کپچا: `{captcha_time}` ثانیه\n"
         f"👥 سقف مجاز اد در روز: `{limit_str}`\n"
+        f"🔒 وضعیت قفل اد: `{lock_note}`\n"
         f"⚡ اقدام هنگام تخلف اد: `{action_str}`\n"
         f"⏳ بازه نگهداری Sweep: `{retention_hours}` ساعت\n"
         f"📄 اندازه صفحات لیست‌ها: `{page_size}` مورد\n"
@@ -3056,6 +3579,7 @@ def build_params_menu() -> Tuple[str, InlineKeyboardMarkup]:
             InlineKeyboardButton("⚡ اقدام تخلف اد", callback_data="param:action"),
             InlineKeyboardButton("⏳ بازه Sweep", callback_data="param:sweep")
         ],
+        [InlineKeyboardButton("🔒 تنظیمات قفل اد (ورود با لینک)", callback_data="menu:lock")],
         [InlineKeyboardButton("📄 اندازه صفحات لیست‌ها", callback_data="param:pagesize")],
         [InlineKeyboardButton("🏠 منوی اصلی", callback_data="menu:main")]
     ])
@@ -3096,11 +3620,17 @@ def build_addlimit_param_menu() -> Tuple[str, InlineKeyboardMarkup]:
     """تنظیم سقف اد کردن مخاطب توسط کاربران"""
     curr = config.get("anti_add", {}).get("max_adds_per_day", 3)
     curr_str = "⛔ قفل کامل (۰ اد)" if curr == 0 else f"{curr} عضو در ۲۴ ساعت"
+    link_block = bool(get_setting("anti_add", "lock_blocks_link_joins", True))
+    lock_act = get_lock_action()
     text = (
         f"👥 **تنظیم سقف مجاز اد مخاطب در روز**\n"
         f"{SEP}\n"
         f"وضعیت فعلی: **{curr_str}**\n\n"
-        f"اگر سقف را روی ۰ قرار دهید، افزودن عضو توسط اعضای عادی کاملاً قفل می‌شود:"
+        f"اگر سقف را روی ۰ قرار دهید، افزودن عضو توسط اعضای عادی کاملاً قفل می‌شود.\n\n"
+        f"🔗 ورود با **لینک دعوت** هنگام قفل: "
+        f"**{'⛔ مسدود (کاربر حذف می‌شود)' if link_block else '⚠️ آزاد — توصیه می‌شود ببندید'}**\n"
+        f"⚡ اقدام هنگام قفل: **{'⛔ بن دائمی' if lock_act == 'ban' else '👢 اخراج (Kick)'}**\n"
+        f"✅ بررسی واقعی حذف کاربر از گروه: **{_switch(removal_verification_enabled())}**"
     )
     keyboard = InlineKeyboardMarkup([
         [
@@ -3113,6 +3643,7 @@ def build_addlimit_param_menu() -> Tuple[str, InlineKeyboardMarkup]:
             InlineKeyboardButton("۳ عضو", callback_data="set_limit:val:3"),
             InlineKeyboardButton("۵ عضو", callback_data="set_limit:val:5")
         ],
+        [InlineKeyboardButton("🔒 تنظیمات دقیق قفل اد", callback_data="menu:lock")],
         [
             InlineKeyboardButton("🔙 پارامترها", callback_data="menu:params"),
             InlineKeyboardButton("🏠 منوی اصلی", callback_data="menu:main")
@@ -3135,6 +3666,79 @@ def build_action_param_menu() -> Tuple[str, InlineKeyboardMarkup]:
         [InlineKeyboardButton("⚠️ فقط ثبت اخطار (Warn)", callback_data="set_act:warn")],
         [InlineKeyboardButton("👢 اخراج از سوپرگروه (Kick)", callback_data="set_act:kick")],
         [InlineKeyboardButton("⛔ مسدودسازی دائمی (Ban)", callback_data="set_act:ban")],
+        [
+            InlineKeyboardButton("🔙 پارامترها", callback_data="menu:params"),
+            InlineKeyboardButton("🏠 منوی اصلی", callback_data="menu:main")
+        ]
+    ])
+    return text, keyboard
+
+
+def build_lock_settings_menu() -> Tuple[str, InlineKeyboardMarkup]:
+    """🔒 منوی تنظیمات «قفل اد» — شامل ورود با لینک، نوع اقدام و دسترسی دعوت"""
+    locked = is_add_lock_active()
+    lock_str = "⛔ فعال (سقف ۰)" if locked else "🟢 غیرفعال"
+    block_link = bool(get_setting("anti_add", "lock_blocks_link_joins", True))
+    restrict_adder = bool(get_setting("anti_add", "restrict_adder_on_lock", True))
+    escalate = bool(get_setting("anti_add", "lock_escalate_to_ban", True))
+    verify = removal_verification_enabled()
+    chat_lock = bool(get_setting("anti_add", "lock_chat_invite_permission", False))
+    lock_mode = get_lock_action()
+    delay = kick_unban_delay_seconds()
+    restricted_now = len(lock_restricted_adders)
+
+    text = (
+        f"🔒 **تنظیمات قفل افزودن عضو**\n"
+        f"{SEP}\n"
+        f"📌 وضعیت قفل اد: **{lock_str}**\n"
+        f"🔗 مسدودسازی ورود با **لینک دعوت** هنگام قفل: {_switch(block_link)}\n"
+        f"⚡ اقدام هنگام قفل: **{'⛔ بن دائمی' if lock_mode == 'ban' else '👢 اخراج (Kick)'}**\n"
+        f"🔁 ارتقا به بن دائمی در ورود دوم: {_switch(escalate)}\n"
+        f"🔐 گرفتن دسترسی دعوت از ادکننده: {_switch(restrict_adder)}\n"
+        f"✅ بررسی واقعی حذف کاربر از گروه: {_switch(verify)}\n"
+        f"🏢 بستن «دعوت» در مجوزهای پیش‌فرض گروه‌ها: {_switch(chat_lock)}\n"
+        f"⏱️ فاصله بن تا آن‌بن: `{delay}` ثانیه\n"
+        f"👥 افراد محدودشده فعلی: `{restricted_now}` نفر\n"
+        f"{SEP}\n"
+        f"ℹ️ وقتی قفل اد فعال است، هم «اد شدن از مخاطبین» و هم «ورود با لینک دعوت» "
+        f"مسدود می‌شود و کاربر واقعاً از گروه حذف می‌گردد؛ نتیجه واقعی هر حذف در لاگ "
+        f"پیوی شما ثبت می‌شود."
+    )
+
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton(
+            f"🔗 ورود با لینک هنگام قفل: {'✅ مسدود' if block_link else '❌ آزاد'}",
+            callback_data="toggle:lock_link_joins:lock"
+        )],
+        [
+            InlineKeyboardButton("👢 اقدام: اخراج (Kick)", callback_data="set_lockact:kick"),
+            InlineKeyboardButton("⛔ اقدام: بن دائمی", callback_data="set_lockact:ban")
+        ],
+        [InlineKeyboardButton(
+            f"🔁 ارتقا به بن در ورود دوم: {_switch(escalate)}",
+            callback_data="toggle:lock_escalate:lock"
+        )],
+        [InlineKeyboardButton(
+            f"🔐 گرفتن دسترسی دعوت ادکننده: {_switch(restrict_adder)}",
+            callback_data="toggle:restrict_adder:lock"
+        )],
+        [InlineKeyboardButton(
+            f"✅ بررسی واقعی حذف: {_switch(verify)}",
+            callback_data="toggle:verify_removal:lock"
+        )],
+        [InlineKeyboardButton(
+            f"🏢 بستن دعوت در مجوزهای گروه: {_switch(chat_lock)}",
+            callback_data="toggle:chat_invite_lock:lock"
+        )],
+        [
+            InlineKeyboardButton("⏱️ فاصله آن‌بن: ۰s", callback_data="set_unbandelay:0"),
+            InlineKeyboardButton("⏱️ ۱s", callback_data="set_unbandelay:1"),
+            InlineKeyboardButton("⏱️ ۳s", callback_data="set_unbandelay:3")
+        ],
+        [InlineKeyboardButton(
+            f"♻️ بازگردانی دسترسی {restricted_now} فرد محدودشده",
+            callback_data="lock:restore_invites"
+        )],
         [
             InlineKeyboardButton("🔙 پارامترها", callback_data="menu:params"),
             InlineKeyboardButton("🏠 منوی اصلی", callback_data="menu:main")
@@ -3201,6 +3805,11 @@ def build_emergency_menu() -> Tuple[str, InlineKeyboardMarkup]:
     retention = config.get("sweep", {}).get("retention_hours", 24)
     pending = len(unverified_joins)
     lock_state = "⛔ قفل است" if max_limit == 0 else f"🟢 باز ({max_limit} اد در روز)"
+    link_state = (
+        "🔗 ورود با لینک هم مسدود است"
+        if bool(get_setting("anti_add", "lock_blocks_link_joins", True))
+        else "⚠️ ورود با لینک آزاد است"
+    )
 
     text = (
         f"🚨 **مرکز عملیات اضطراری و پدافند سوپرگروه**\n"
@@ -3209,6 +3818,7 @@ def build_emergency_menu() -> Tuple[str, InlineKeyboardMarkup]:
         f"• **Panic:** ابطال فوری لینک دعوت فعلی و صدور لینک جدید\n"
         f"• **Sweep:** بن یکجای `{pending}` عضو تأیید نشده در `{retention}` ساعت اخیر\n"
         f"• **قفل اد:** مسدودسازی سریع افزودن مخاطب — وضعیت فعلی: {lock_state}\n"
+        f"  {link_state}\n"
         f"{SEP}\n"
         f"⚠️ همه این عملیات‌ها تأییدیه دومرحله‌ای دارند و گزارششان فقط به پیوی شما می‌رود."
     )
@@ -3216,6 +3826,7 @@ def build_emergency_menu() -> Tuple[str, InlineKeyboardMarkup]:
         [InlineKeyboardButton("🚨 ابطال و صدور لینک جدید (Panic)", callback_data="menu:panic")],
         [InlineKeyboardButton("🧹 پاکسازی اعضای تأیید نشده (Sweep)", callback_data="menu:sweep")],
         [InlineKeyboardButton("⛔ قفل فوری افزودن مخاطب (سقف 0)", callback_data="emerg:lock_adds")],
+        [InlineKeyboardButton("🔒 تنظیمات قفل اد (ورود با لینک)", callback_data="menu:lock")],
         [InlineKeyboardButton("🚫 مدیریت دستی اعضا (بن)", callback_data="mod:home")],
         [InlineKeyboardButton("🏠 منوی اصلی", callback_data="menu:main")]
     ])
@@ -3241,6 +3852,9 @@ def build_system_info_menu() -> Tuple[str, InlineKeyboardMarkup]:
         f"👥 **سوپرگروه‌های متصل:** `{len(known_groups)}` گروه\n"
         f"⏳ **در انتظار کپچا:** `{len(unverified_joins)}` نفر\n"
         f"🚫 **سوابق بن:** `{len(ban_records)}` مورد\n"
+        f"🔒 **قفل اد:** {'⛔ فعال' if is_add_lock_active() else '🟢 غیرفعال'}"
+        f" (ورود با لینک: {'⛔ مسدود' if bool(get_setting('anti_add', 'lock_blocks_link_joins', True)) else '⚠️ آزاد'})\n"
+        f"🔐 **افراد محدودشده (قفل اد):** `{len(lock_restricted_adders)}` نفر\n"
         f"📮 **کانال لاگ:** {channel_str} (ارسال لاگ: {_switch(bool(channel_logs_on))})\n"
         f"💾 **حجم فایل وضعیت:** `{round(state_size / 1024, 2)} KB` | **کانفیگ:** `{round(config_size / 1024, 2)} KB`\n"
         f"🐍 **پایتون:** `{platform.python_version()}` | **کتابخانه:** `{TELEGRAM_LIB} {TELEGRAM_LIB_VERSION}`\n"
@@ -3776,7 +4390,7 @@ async def handle_private_forward(client: Client, message: Message):
 # ---------------------------------------------------------------------------
 # ۱۲.۵. روتر جامع دکمه‌های شیشه‌ای پنل مدیریت (Admin Callback Query Router)
 # ---------------------------------------------------------------------------
-@app.on_callback_query(filters.regex(r"^(menu|group|rep_|toggle|param|set_|emerg|exec_|ping|mod:|logs:|page:|noop)"))
+@app.on_callback_query(filters.regex(r"^(menu|group|rep_|toggle|param|set_|emerg|exec_|ping|mod:|logs:|page:|lock:|noop)"))
 async def on_admin_panel_callback(client: Client, query: CallbackQuery):
     """
     روتر جامع دکمه‌های شیشه‌ای پنل مدیریت در چت خصوصی اونر.
@@ -3936,6 +4550,48 @@ async def on_admin_panel_callback(client: Client, query: CallbackQuery):
                 await send_status_log("🔔 اعلان وضعیت ربات مجدداً برای پیوی شما فعال شد. این پیام هرگز به گروه ارسال نمی‌شود.")
             else:
                 await send_owner_log(f"🔕 **تغییر سیاست لاگ:** «{label}» خاموش شد.")
+        elif key == "lock_link_joins":
+            new_state = not bool(get_setting("anti_add", "lock_blocks_link_joins", True))
+            set_setting("anti_add", "lock_blocks_link_joins", new_state)
+            label = "مسدودسازی ورود با لینک دعوت هنگام قفل اد"
+            await send_owner_log(
+                f"🔒 **تغییر تنظیمات قفل اد:** «{label}» اکنون {_switch(new_state)} شد.\n"
+                + ("" if new_state else
+                   "⚠️ توجه: با خاموش بودن این گزینه، وقتی سقف اد روی ۰ است کاربران همچنان "
+                   "می‌توانند با لینک دعوت وارد گروه شوند.")
+            )
+        elif key == "lock_escalate":
+            new_state = not bool(get_setting("anti_add", "lock_escalate_to_ban", True))
+            set_setting("anti_add", "lock_escalate_to_ban", new_state)
+            label = "ارتقای خودکار Kick به بن دائمی در ورود دوم"
+            await send_owner_log(f"🔒 **تغییر تنظیمات قفل اد:** «{label}» اکنون {_switch(new_state)} شد.")
+        elif key == "restrict_adder":
+            new_state = not bool(get_setting("anti_add", "restrict_adder_on_lock", True))
+            set_setting("anti_add", "restrict_adder_on_lock", new_state)
+            label = "گرفتن دسترسی دعوت از کسی که هنگام قفل، عضو اضافه می‌کند"
+            await send_owner_log(f"🔒 **تغییر تنظیمات قفل اد:** «{label}» اکنون {_switch(new_state)} شد.")
+        elif key == "verify_removal":
+            new_state = not removal_verification_enabled()
+            set_setting("anti_add", "verify_removal", new_state)
+            label = "بررسی واقعی حذف کاربر از گروه پس از اخراج/بن"
+            await send_owner_log(f"🔒 **تغییر تنظیمات قفل اد:** «{label}» اکنون {_switch(new_state)} شد.")
+        elif key == "chat_invite_lock":
+            new_state = not bool(get_setting("anti_add", "lock_chat_invite_permission", False))
+            set_setting("anti_add", "lock_chat_invite_permission", new_state)
+            label = "بستن «دعوت» در مجوزهای پیش‌فرض گروه‌ها"
+            done_n, failures = await apply_chat_invite_lock(client, not new_state)
+            total = len(known_groups)
+            if total:
+                detail = f"\n🏢 روی `{done_n}` از `{total}` گروه اعمال شد."
+                if failures:
+                    detail += "\n" + "\n".join(f"• {f}" for f in failures[:8])
+            else:
+                detail = "\nℹ️ هنوز گروهی برای ربات ثبت نشده است؛ از منوی «گروه‌ها» اعمالش کنید."
+            await send_owner_log(f"🔒 **تغییر تنظیمات قفل اد:** «{label}» اکنون {_switch(new_state)} شد.{detail}")
+            if failures:
+                await answer(f"⚠️ روی {done_n} گروه اعمال شد؛ {len(failures)} مورد ناموفق بود.", show_alert=True)
+                await show(build_lock_settings_menu())
+                return
         else:
             mod_dict = config.setdefault("modules", {})
             new_state = not mod_dict.get(key, True)
@@ -3945,7 +4601,12 @@ async def on_admin_panel_callback(client: Client, query: CallbackQuery):
             await send_owner_log(f"⚙️ **تغییر ماژول:** ماژول `{key}` اکنون {_switch(new_state)} شد.")
 
         await answer(f"{label}: {_switch(new_state)}")
-        await show(build_notifications_menu() if origin == "logs" else build_modules_settings_menu())
+        if origin == "logs":
+            await show(build_notifications_menu())
+        elif origin == "lock":
+            await show(build_lock_settings_menu())
+        else:
+            await show(build_modules_settings_menu())
         return
 
     # ------------------------------------------------------------------
@@ -4051,7 +4712,21 @@ async def on_admin_panel_callback(client: Client, query: CallbackQuery):
             new_val = max(0, _to_int(parts[2], curr))
         set_setting("anti_add", "max_adds_per_day", new_val)
         desc = "⛔ قفل کامل (۰)" if new_val == 0 else f"{new_val} اد در ۲۴ ساعت"
-        await send_owner_log(f"👥 **تغییر تنظیمات:** سقف مجاز اد به `{desc}` تغییر یافت.")
+        extra = ""
+        link_block = bool(get_setting("anti_add", "lock_blocks_link_joins", True))
+        if new_val == 0:
+            extra = (
+                "\n🔗 ورود با لینک دعوت هم مسدود است و کاربر واردشده حذف می‌شود."
+                if link_block else
+                "\n⚠️ «مسدودسازی ورود با لینک» خاموش است؛ کاربران می‌توانند با لینک وارد شوند. "
+                "از منوی 🔒 تنظیمات قفل اد آن را روشن کنید."
+            )
+        elif bool(get_setting("anti_add", "lock_chat_invite_permission", False)):
+            extra = (
+                "\n🏢 توجه: «بستن دعوت در مجوزهای پیش‌فرض گروه» هنوز روشن است؛ اگر می‌خواهید "
+                "اعضا دوباره بتوانند کسی را اد کنند، آن را از منوی 🔒 تنظیمات قفل اد خاموش کنید."
+            )
+        await send_owner_log(f"👥 **تغییر تنظیمات:** سقف مجاز اد به `{desc}` تغییر یافت.{extra}")
         await answer(f"سقف مجاز اد: {desc}")
         await show(build_addlimit_param_menu())
         return
@@ -4059,6 +4734,56 @@ async def on_admin_panel_callback(client: Client, query: CallbackQuery):
     if data == "param:action":
         await show(build_action_param_menu())
         await answer()
+        return
+
+    # ------------------------------------------------------------------
+    # ۴.۱ 🔒 تنظیمات قفل اد (ورود با لینک، نوع اقدام، دسترسی دعوت)
+    # ------------------------------------------------------------------
+    if data == "menu:lock":
+        await show(build_lock_settings_menu())
+        await answer()
+        return
+
+    if data.startswith("set_lockact:"):
+        lock_act = parts[1] if len(parts) > 1 else "kick"
+        if lock_act not in ("kick", "ban"):
+            lock_act = "kick"
+        set_setting("anti_add", "lock_action", lock_act)
+        fa = "⛔ بن دائمی" if lock_act == "ban" else "👢 اخراج (Kick)"
+        await send_owner_log(f"🔒 **تغییر تنظیمات قفل اد:** اقدام هنگام قفل به `{fa}` تغییر یافت.")
+        await answer(f"اقدام هنگام قفل اد: {fa}")
+        await show(build_lock_settings_menu())
+        return
+
+    if data.startswith("set_unbandelay:"):
+        raw = parts[1] if len(parts) > 1 else "1"
+        try:
+            new_delay = max(0.0, min(10.0, float(raw)))
+        except (TypeError, ValueError):
+            new_delay = 1.2
+        set_setting("anti_add", "kick_unban_delay", new_delay)
+        await send_owner_log(f"⏱️ **تغییر تنظیمات قفل اد:** فاصله بن تا آن‌بن `{new_delay}` ثانیه شد.")
+        await answer(f"فاصله بن تا آن‌بن: {new_delay} ثانیه")
+        await show(build_lock_settings_menu())
+        return
+
+    if data == "lock:restore_invites":
+        if not lock_restricted_adders:
+            await answer("ℹ️ هیچ کاربری هنگام قفل اد محدود نشده است.", show_alert=True)
+            await show(build_lock_settings_menu())
+            return
+        total = len(lock_restricted_adders)
+        await answer(f"♻️ در حال بازگردانی دسترسی {total} کاربر…")
+        ok_n, fail_n, errs = await restore_restricted_adders(client)
+        detail = "\n".join(f"• {e}" for e in errs[:8])
+        await send_owner_log(
+            f"♻️ **بازگردانی دسترسی دعوت**\n"
+            f"✅ موفق: `{ok_n}` نفر\n"
+            f"❌ ناموفق: `{fail_n}` نفر"
+            + (f"\n{detail}" if detail else "")
+        )
+        await answer(f"✅ {ok_n} کاربر بازگردانی شد" + (f" — ❌ {fail_n} ناموفق" if fail_n else ""))
+        await show(build_lock_settings_menu())
         return
 
     if data.startswith("set_act:"):
@@ -4234,9 +4959,29 @@ async def on_admin_panel_callback(client: Client, query: CallbackQuery):
 
     if data == "emerg:lock_adds":
         set_setting("anti_add", "max_adds_per_day", 0)
-        await send_owner_log("⛔ **قفل اضطراری:** افزودن مخاطب در تمام گروه‌ها کاملاً مسدود شد (سقف ۰).")
+        link_block = bool(get_setting("anti_add", "lock_blocks_link_joins", True))
+        applied = ""
+        if bool(get_setting("anti_add", "lock_chat_invite_permission", False)):
+            done_n, failures = await apply_chat_invite_lock(client, False)
+            applied = f"\n🏢 دسترسی «دعوت» در مجوزهای پیش‌فرض `{done_n}` گروه بسته شد."
+            if failures:
+                applied += f"\n⚠️ `{len(failures)}` مورد ناموفق بود (ربات باید ادمین با دسترسی تغییر مجوزها باشد)."
+        await send_owner_log(
+            "⛔ **قفل اضطراری:** افزودن مخاطب در تمام گروه‌ها کاملاً مسدود شد (سقف ۰).\n"
+            + (
+                "🔗 ورود با لینک دعوت هم مسدود است و کاربر واردشده واقعاً از گروه حذف می‌شود.\n"
+                "✅ نتیجه واقعی هر حذف در همین لاگ گزارش می‌شود."
+                if link_block else
+                "⚠️ **هشدار:** «مسدودسازی ورود با لینک» خاموش است؛ کاربران همچنان می‌توانند با "
+                "لینک دعوت وارد شوند. از منوی «🔒 تنظیمات قفل اد» آن را روشن کنید."
+            )
+            + applied
+        )
         await answer("⛔ قابلیت اد کردن مخاطب کاملاً مسدود شد (سقف 0)!", show_alert=True)
-        await show(build_emergency_menu())
+        if link_block:
+            await show(build_emergency_menu())
+        else:
+            await show(build_lock_settings_menu())
         return
 
     if data == "menu:panic":
@@ -4493,6 +5238,12 @@ async def periodic_cleanup_task():
                 if now - float(pending_admin_input[admin_id].get("started_at", now)) > 1800:
                     pending_admin_input.pop(admin_id, None)
 
+            # پاکسازی شمارنده حذف‌های قفل اد (قدیمی‌تر از ۲۴ ساعت)
+            lock_cutoff = now - (24 * 3600)
+            for key in list(lock_removal_counts.keys()):
+                if float((lock_removal_counts.get(key) or {}).get("time", 0)) < lock_cutoff:
+                    lock_removal_counts.pop(key, None)
+
             # دلیل‌های بن استفاده‌نشده هم پاک می‌شوند (داده موقت و حساس)
             pending_ban_reasons.clear()
 
@@ -4595,6 +5346,15 @@ async def main():
 
     # بررسی سیاست لاگ و هشدار در صورت تنظیم خطرناک کانال لاگ
     await warn_log_channel_policy()
+
+    # 🔒 اگر «بستن دعوت در مجوزهای پیش‌فرض گروه» فعال است، پس از ری‌استارت هم اعمال شود
+    if bool(get_setting("anti_add", "lock_chat_invite_permission", False)) and known_groups:
+        done_n, failures = await apply_chat_invite_lock(app, False)
+        await send_status_log(
+            f"🔒 **اعمال خودکار قفل دعوت در شروع به کار**\n"
+            f"🏢 دسترسی «دعوت» در مجوزهای پیش‌فرض `{done_n}` از `{len(known_groups)}` گروه بسته شد."
+            + ("\n⚠️ موارد ناموفق:\n" + "\n".join(f"• {f}" for f in failures[:8]) if failures else "")
+        )
 
     # شروع تسک پس‌زمینه پاکسازی
     cleanup_task = asyncio.create_task(periodic_cleanup_task())
