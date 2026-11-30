@@ -18,7 +18,9 @@
    نسخه پشتیبان می‌گیرد و در پایان دقیقاً همان‌ها را بازمی‌گرداند.
 """
 import asyncio
+import copy
 import importlib.util
+import time
 import inspect
 import os
 import re
@@ -27,6 +29,7 @@ import sys
 import threading
 import traceback
 from pathlib import Path
+from types import SimpleNamespace
 
 SEC = Path(__file__).resolve().parents[1]
 BOT_FILE = SEC / "bot.py"
@@ -444,6 +447,390 @@ def test_handlers(bot):
         check("handle_compat_command ثبت شده است (بررسی سورس)", decorated and is_coro)
 
 
+# --------------------------------------------------------------------------- #
+# ۹.۵) رفتار «قفل اد»: ورود با لینک، حذف واقعی، گزارش صادقانه
+# --------------------------------------------------------------------------- #
+class LockStubClient:
+    """شبه‌کلاینت تلگرام برای آزمون مسیر قفل اد (کاملاً آفلاین)"""
+
+    def __init__(self, bot, status_after_ban=None, ban_error=None,
+                 kick_sticks=True, me_id=999000):
+        self.bot = bot
+        self.calls = []
+        self.ban_error = ban_error
+        self.kick_sticks = kick_sticks
+        self.me_id = me_id
+        CMS = bot.ChatMemberStatus
+        self.status_after_ban = CMS.LEFT if status_after_ban is None else status_after_ban
+        self.member_status = CMS.MEMBER
+        self.ban_count = 0
+        self.unban_count = 0
+        self.restrict_calls = []
+        self.sent_group_messages = []
+
+    # --- API های مورد نیاز مسیر قفل ---
+    async def get_me(self):
+        self.calls.append(("get_me",))
+        return SimpleNamespace(id=self.me_id, first_name="ربات", username="nsmc_bot",
+                               is_bot=True, mention="@nsmc_bot")
+
+    async def get_chat_member(self, chat_id, user_id):
+        self.calls.append(("get_chat_member", chat_id, user_id))
+        if int(user_id) == int(self.me_id):
+            return SimpleNamespace(
+                status=self.bot.ChatMemberStatus.ADMINISTRATOR,
+                privileges=SimpleNamespace(can_restrict_members=True, can_change_info=True),
+                permissions=None, user=None)
+        return SimpleNamespace(
+            status=self.member_status,
+            permissions=SimpleNamespace(can_invite_users=True, can_send_messages=True),
+            privileges=None, user=None)
+
+    async def ban_chat_member(self, chat_id, user_id, **kw):
+        self.calls.append(("ban_chat_member", chat_id, user_id, kw))
+        self.ban_count += 1
+        if self.ban_error is not None:
+            raise self.ban_error
+        self.member_status = self.status_after_ban
+        return True
+
+    async def unban_chat_member(self, chat_id, user_id, **kw):
+        self.calls.append(("unban_chat_member", chat_id, user_id))
+        self.unban_count += 1
+        if self.kick_sticks:
+            self.member_status = self.bot.ChatMemberStatus.LEFT
+        return True
+
+    async def restrict_chat_member(self, chat_id, user_id, permissions, **kw):
+        self.calls.append(("restrict_chat_member", chat_id, user_id))
+        self.restrict_calls.append((chat_id, user_id, permissions))
+        return SimpleNamespace(status=self.bot.ChatMemberStatus.RESTRICTED)
+
+    async def send_message(self, chat_id, text, **kw):
+        self.calls.append(("send_message", chat_id))
+        self.sent_group_messages.append((chat_id, text, kw))
+        return SimpleNamespace(id=4242, chat=SimpleNamespace(id=chat_id))
+
+    async def delete_messages(self, *a, **kw):
+        self.calls.append(("delete_messages",))
+        return True
+
+    async def get_chat(self, chat_id):
+        self.calls.append(("get_chat", chat_id))
+        return SimpleNamespace(
+            id=chat_id, title="گروه تست", invite_link="https://t.me/+TEST",
+            permissions=SimpleNamespace(can_invite_users=True, can_send_messages=True,
+                                        can_send_media_messages=True, can_add_web_page_previews=True,
+                                        can_send_polls=True))
+
+    async def set_chat_permissions(self, chat_id, permissions, **kw):
+        self.calls.append(("set_chat_permissions", chat_id, permissions))
+        return True
+
+    async def get_chat_members(self, *a, **kw):
+        # تابع باید «async generator» باشد تا async for روی آن کار کند
+        self.calls.append(("get_chat_members",))
+        if False:  # pragma: no cover - ژنراتور تهی
+            yield None
+
+    def names(self):
+        return [c[0] for c in self.calls]
+
+
+def _stub_user(bot, uid, first_name="کاربر", username=None, is_bot=False):
+    return SimpleNamespace(id=uid, first_name=first_name, username=username, is_bot=is_bot,
+                           mention=f"[{first_name}](tg://user?id={uid})",
+                           status=getattr(bot.ChatMemberStatus, "MEMBER", None))
+
+
+def test_add_lock(bot):
+    section("۹.۵) قفل اد: ورود با لینک، حذف واقعی و گزارش صادقانه")
+
+    saved_config = copy.deepcopy(bot.config)
+    saved_state_fns = (bot.save_state,)
+    saved_log_fns = (bot._send_to_owner_pv, bot._send_to_log_channel)
+    logs = []
+
+    async def fake_owner_pv(text, **kw):
+        logs.append(text)
+        return 1
+
+    async def fake_channel(text, **kw):
+        logs.append(("CHANNEL", text))
+        return True
+
+    bot.save_state = lambda *a, **kw: None
+    bot._send_to_owner_pv = fake_owner_pv
+    bot._send_to_log_channel = fake_channel
+
+    CH = -1001234567890
+    MEMBER = 555000111
+    INVITER = 777000222
+
+    def reset_state():
+        bot.recent_events_cache.clear()
+        bot.unverified_joins.clear()
+        bot.pending_verifications.clear()
+        bot.user_add_history.clear()
+        bot.link_join_history.clear()
+        bot.lock_restricted_adders.clear()
+        bot.lock_removal_counts.clear()
+        logs.clear()
+
+    def set_lock(active, **extra):
+        bot.config.setdefault("modules", {})["anti_add"] = True
+        # ماژول لاگ باید روشن باشد تا گزارش‌ها (برای بررسی) به پیوی اونر بروند
+        bot.config["modules"]["logging"] = True
+        bot.config.setdefault("notifications", {})["send_logs_to_channel"] = False
+        bot.config.setdefault("anti_add", {})["max_adds_per_day"] = 0 if active else 3
+        defaults = {
+            "lock_blocks_link_joins": True,
+            "lock_action": "kick",
+            "restrict_adder_on_lock": True,
+            "lock_escalate_to_ban": True,
+            "verify_removal": True,
+            "kick_unban_delay": 0,
+            "lock_chat_invite_permission": False,
+        }
+        defaults.update(extra)
+        bot.config["anti_add"].update(defaults)
+
+    def cancel_pending():
+        for info in list(bot.pending_verifications.values()):
+            task = info.get("task")
+            if task is not None:
+                task.cancel()
+        bot.pending_verifications.clear()
+
+    try:
+        # --- ۱) تعریف توابع جدید ---
+        for fn in ("is_add_lock_active", "get_lock_action", "remove_member", "kick_member",
+                   "enforce_lock_removal", "restrict_adder_invite", "restore_restricted_adders",
+                   "set_chat_invite_permission", "apply_chat_invite_lock", "is_member_gone",
+                   "build_lock_settings_menu"):
+            check(f"تابع/منوی {fn} وجود دارد", callable(getattr(bot, fn, None)))
+
+        # --- ۲) تشخیص فعال بودن قفل ---
+        set_lock(True)
+        check("is_add_lock_active با سقف ۰ مقدار True می‌دهد", bot.is_add_lock_active() is True)
+        set_lock(False)
+        check("is_add_lock_active با سقف ۳ مقدار False می‌دهد", bot.is_add_lock_active() is False)
+        set_lock(True)
+        bot.config["modules"]["anti_add"] = False
+        check("با خاموش بودن ماژول ضد اد، قفل فعال گزارش نمی‌شود", bot.is_add_lock_active() is False)
+        bot.config["modules"]["anti_add"] = True
+
+        # --- ۳) حذف واقعی: Kick موفق ---
+        reset_state()
+        set_lock(True)
+        c = LockStubClient(bot)
+        ok, detail = asyncio.run(bot.remove_member(c, CH, MEMBER, mode="kick"))
+        names = c.names()
+        check("Kick موفق: ban پیش از unban صدا زده می‌شود",
+              names.index("ban_chat_member") < names.index("unban_chat_member"))
+        check("Kick موفق: وضعیت کاربر واقعاً بررسی می‌شود",
+              "get_chat_member" in names)
+        check("Kick موفق: نتیجه True است", ok is True, f"-> {detail}")
+        check("Kick موفق: توضیح شامل «تأیید» است", "تأیید" in detail, f"-> {detail}")
+
+        # --- ۴) حذف واقعی: Kick اثر نمی‌کند → بن دائمی ---
+        reset_state()
+        CMS = bot.ChatMemberStatus
+        c = LockStubClient(bot, status_after_ban=CMS.MEMBER, kick_sticks=False)
+        ok, detail = asyncio.run(bot.remove_member(c, CH, MEMBER, mode="kick"))
+        check("Kick بی‌اثر: دو بار بن ارسال می‌شود (ارتقا به بن دائمی)", c.ban_count == 2,
+              f"-> ban_count={c.ban_count}")
+        check("Kick بی‌اثر: نتیجه False و توضیح صادقانه است", ok is False and "❌" in detail,
+              f"-> ok={ok} detail={detail}")
+        check("Kick بی‌اثر: ادعای دروغ «اخراج شد» گزارش نمی‌شود", "اخراج تأیید شد" not in detail)
+
+        # --- ۵) خطای دسترسی: UserAdminInvalid ---
+        reset_state()
+        err = bot.UserAdminInvalid()
+        c = LockStubClient(bot, ban_error=err)
+        ok, detail = asyncio.run(bot.remove_member(c, CH, MEMBER, mode="kick"))
+        check("خطای UserAdminInvalid: نتیجه False است", ok is False)
+        check("خطای UserAdminInvalid: دلیل خوانا گزارش می‌شود",
+              ("UserAdminInvalid" in detail) or ("اجازه بن" in detail), f"-> {detail}")
+        check("خطای UserAdminInvalid: unban اصلاً صدا زده نمی‌شود", c.unban_count == 0)
+
+        # --- ۶) تأخیر بین بن و آن‌بن ---
+        reset_state()
+        set_lock(True, kick_unban_delay=0.25)
+        c = LockStubClient(bot)
+        t0 = time.time()
+        ok, detail = asyncio.run(bot.remove_member(c, CH, MEMBER, mode="kick"))
+        elapsed = time.time() - t0
+        check("فاصله بن تا آن‌بن رعایت می‌شود (>= ۰.۲ ثانیه)", elapsed >= 0.2, f"-> {elapsed:.3f}s")
+        check("تنظیم kick_unban_delay خوانده می‌شود", abs(bot.kick_unban_delay_seconds() - 0.25) < 1e-6)
+        set_lock(True)
+
+        # --- ۷) ban mode هیچ unban نمی‌کند ---
+        reset_state()
+        c = LockStubClient(bot)
+        ok, detail = asyncio.run(bot.remove_member(c, CH, MEMBER, mode="ban"))
+        check("حالت ban: آن‌بن انجام نمی‌شود", c.unban_count == 0)
+        check("حالت ban: نتیجه True است", ok is True, f"-> {detail}")
+
+        # --- ۸) ورود با لینک هنگام قفل → حذف می‌شود (باگ اصلی نسخه ۴.۱.x) ---
+        reset_state()
+        set_lock(True)
+        bot.config["modules"]["captcha"] = True
+        c = LockStubClient(bot)
+        member = _stub_user(bot, MEMBER, "ورودی با لینک")
+        asyncio.run(bot.process_member_join_or_add(c, CH, member, None, None))
+        cancel_pending()
+        check("ورود با لینک هنگام قفل: کاربر بن/حذف می‌شود", c.ban_count >= 1,
+              f"-> calls={c.names()}")
+        check("ورود با لینک هنگام قفل: کپچا ارسال نمی‌شود",
+              not any(chat == CH for chat, _t, _k in c.sent_group_messages))
+        joined = "\n".join(str(x) for x in logs)
+        check("ورود با لینک هنگام قفل: لاگ «ورود با لینک دعوت» ثبت می‌شود",
+              "ورود با لینک دعوت" in joined)
+        check("ورود با لینک هنگام قفل: نتیجه واقعی در لاگ می‌آید", "نتیجه واقعی" in joined)
+
+        # --- ۸.۵) گزارش صادقانه در لاگ وقتی حذف ناموفق است ---
+        reset_state()
+        set_lock(True)
+        c = LockStubClient(bot, status_after_ban=bot.ChatMemberStatus.MEMBER, kick_sticks=False)
+        asyncio.run(bot.process_member_join_or_add(c, CH, _stub_user(bot, MEMBER, "لینک"), None, None))
+        cancel_pending()
+        joined = "\n".join(str(x) for x in logs)
+        check("لاگ شکست: عنوان «حذف کاربر ناموفق بود» دارد", "حذف کاربر ناموفق بود" in joined)
+        check("لاگ شکست: ادعای دروغ «مسدود شد» ندارد", "مسدود شد" not in joined)
+        check("لاگ شکست: راهنمای رفع دسترسی ادمین دارد", "Ban Users" in joined)
+
+        # --- ۹) ورود با لینک وقتی قفل خاموش است → فقط کپچا ---
+        reset_state()
+        set_lock(False)
+        c = LockStubClient(bot)
+        member = _stub_user(bot, MEMBER, "ورودی عادی")
+        asyncio.run(bot.process_member_join_or_add(c, CH, member, None, None))
+        cancel_pending()
+        check("بدون قفل: ورود با لینک بن نمی‌شود", c.ban_count == 0)
+        check("بدون قفل: کپچا در گروه ارسال می‌شود",
+              any(chat == CH for chat, _t, _k in c.sent_group_messages))
+
+        # --- ۱۰) مسدودسازی ورود لینکی قابل خاموش کردن است ---
+        reset_state()
+        set_lock(True, lock_blocks_link_joins=False)
+        c = LockStubClient(bot)
+        asyncio.run(bot.process_member_join_or_add(c, CH, _stub_user(bot, MEMBER, "لینک"), None, None))
+        cancel_pending()
+        check("با خاموش بودن lock_blocks_link_joins کاربر لینکی حذف نمی‌شود", c.ban_count == 0)
+
+        # --- ۱۱) اد مخاطب هنگام قفل: حذف عضو + گرفتن دسترسی دعوت ادکننده ---
+        reset_state()
+        set_lock(True)
+        c = LockStubClient(bot)
+        inviter = _stub_user(bot, INVITER, "ادکننده")
+        member = _stub_user(bot, MEMBER, "عضو اد شده")
+        asyncio.run(bot.process_member_join_or_add(c, CH, member, inviter, None))
+        cancel_pending()
+        check("اد هنگام قفل: عضو اضافه‌شده حذف می‌شود", c.ban_count >= 1)
+        check("اد هنگام قفل: دسترسی دعوت ادکننده گرفته می‌شود",
+              any(uid == INVITER for _cid, uid, _p in c.restrict_calls),
+              f"-> {c.restrict_calls}")
+        locked_perms = [p for _cid, uid, p in c.restrict_calls if uid == INVITER]
+        check("دسترسی گرفته‌شده: can_invite_users=False است",
+              bool(locked_perms) and getattr(locked_perms[0], "can_invite_users", None) is False)
+        check("دسترسی گرفته‌شده: بقیه دسترسی‌ها دست‌نخورده می‌ماند",
+              bool(locked_perms) and getattr(locked_perms[0], "can_send_messages", None) is not False)
+        joined = "\n".join(str(x) for x in logs)
+        check("اد هنگام قفل: نتیجه واقعی حذف در لاگ می‌آید", "نتیجه واقعی" in joined)
+        check("اد هنگام قفل: رکورد فرد محدودشده ثبت می‌شود", len(bot.lock_restricted_adders) == 1)
+
+        # --- ۱۲) ارتقای خودکار Kick به Ban در ورود دوم ---
+        reset_state()
+        set_lock(True)
+        c1 = LockStubClient(bot)
+        _ok1, _d1, mode1 = asyncio.run(bot.enforce_lock_removal(c1, CH, MEMBER))
+        c2 = LockStubClient(bot)
+        _ok2, _d2, mode2 = asyncio.run(bot.enforce_lock_removal(c2, CH, MEMBER))
+        check("حذف اول با Kick انجام می‌شود", mode1 == "kick", f"-> {mode1}")
+        check("حذف دوم به بن دائمی ارتقا می‌یابد", mode2 == "ban", f"-> {mode2}")
+        check("در حذف دوم آن‌بن انجام نمی‌شود", c2.unban_count == 0)
+        set_lock(True, lock_escalate_to_ban=False)
+        bot.lock_removal_counts.clear()
+        c3 = LockStubClient(bot)
+        asyncio.run(bot.enforce_lock_removal(c3, CH, MEMBER))
+        _ok, _d, mode3 = asyncio.run(bot.enforce_lock_removal(c3, CH, MEMBER))
+        check("با خاموش بودن ارتقا، حذف دوم هم Kick می‌ماند", mode3 == "kick", f"-> {mode3}")
+
+        # --- ۱۳) بازگردانی دسترسی دعوت ---
+        reset_state()
+        set_lock(True)
+        bot.lock_restricted_adders[bot.member_key(CH, INVITER)] = {
+            "chat_id": CH, "user_id": INVITER, "name": "ادکننده", "time": time.time()}
+        c = LockStubClient(bot)
+        ok_n, fail_n, errs = asyncio.run(bot.restore_restricted_adders(c))
+        check("بازگردانی دسترسی دعوت موفق است", ok_n == 1 and fail_n == 0, f"-> {errs}")
+        check("پس از بازگردانی رکورد پاک می‌شود", len(bot.lock_restricted_adders) == 0)
+        opened = [p for _cid, uid, p in c.restrict_calls if uid == INVITER]
+        check("بازگردانی: can_invite_users=True می‌شود",
+              bool(opened) and getattr(opened[0], "can_invite_users", None) is True)
+
+        # --- ۱۴) قفل سراسری «دعوت» در مجوزهای پیش‌فرض گروه ---
+        reset_state()
+        c = LockStubClient(bot)
+        ok, err = asyncio.run(bot.set_chat_invite_permission(c, CH, False))
+        check("set_chat_invite_permission موفق است", ok is True, f"-> {err}")
+        perm_calls = [x for x in c.calls if x[0] == "set_chat_permissions"]
+        check("مجوزهای پیش‌فرض گروه به‌روزرسانی شد", len(perm_calls) == 1)
+        if perm_calls:
+            perms = perm_calls[0][2]
+            check("can_invite_users در مجوزهای گروه False شد",
+                  getattr(perms, "can_invite_users", None) is False)
+            check("سایر مجوزهای گروه حفظ شد",
+                  getattr(perms, "can_send_messages", None) is True)
+
+        bot.known_groups[str(CH)] = {"id": CH, "title": "گروه تست", "updated_at": time.time()}
+        c = LockStubClient(bot)
+        done, failures = asyncio.run(bot.apply_chat_invite_lock(c, False))
+        check("apply_chat_invite_lock روی گروه‌های شناخته‌شده اعمال می‌شود", done == 1 and not failures,
+              f"-> done={done} failures={failures}")
+        bot.known_groups.pop(str(CH), None)
+
+        # --- ۱۵) منوی تنظیمات قفل اد ---
+        text, kb = bot.build_lock_settings_menu()
+        flat = str(getattr(kb, "inline_keyboard", ""))
+        check("منوی قفل اد ساخته می‌شود", "قفل اد" in text or "قفل افزودن عضو" in text)
+        check("منوی قفل اد وضعیت ورود با لینک را نشان می‌دهد", "لینک" in text)
+        check("منوی قفل اد نتیجه/بررسی واقعی را نشان می‌دهد", "بررسی واقعی حذف" in text)
+        for cb in ("toggle:lock_link_joins:lock", "set_lockact:kick", "set_lockact:ban",
+                   "toggle:chat_invite_lock:lock", "lock:restore_invites", "menu:params"):
+            check(f"دکمه {cb} در منوی قفل اد هست", cb in flat)
+        oversized = [getattr(b, "callback_data", "") for row in (getattr(kb, "inline_keyboard", []) or [])
+                     for b in row
+                     if getattr(b, "callback_data", None) and len(b.callback_data.encode("utf-8")) > 64]
+        check("callback_data های منوی قفل اد کوتاه‌تر از ۶۴ بایت است", not oversized, f"-> {oversized}")
+        check("متن منوی قفل اد زیر ۴۰۹۶ کاراکتر است", len(text) <= 4096, f"-> {len(text)}")
+
+        ptext, pkb = bot.build_params_menu()
+        check("منوی پارامترها به تنظیمات قفل اد لینک دارد", "menu:lock" in str(getattr(pkb, "inline_keyboard", "")))
+        etext, ekb = bot.build_emergency_menu()
+        check("منوی اضطراری به تنظیمات قفل اد لینک دارد", "menu:lock" in str(getattr(ekb, "inline_keyboard", "")))
+        check("منوی اضطراری وضعیت ورود با لینک را نشان می‌دهد", "ورود با لینک" in etext)
+
+        # --- ۱۶) بررسی‌های سطح سورس برای باگ‌های گزارش‌شده ---
+        src = BOT_FILE.read_text(encoding="utf-8")
+        check("شاخه ورود با لینک، قفل اد را بررسی می‌کند",
+              "is_add_lock_active()" in src.split("is_self_join", 1)[-1][:6000])
+        check("لاگ قفل اد نتیجه واقعی را چاپ می‌کند", src.count("نتیجه واقعی") >= 2)
+        check("مسدودسازی بی‌قید «کاربر اخراج شده» حذف شده است",
+              "await kick_member(client, chat_id, member.id)\n        # ارسال لاگ" not in src)
+        check("روتَر دکمه‌ها lock: را می‌شناسد", "|lock:|" in src or "|lock:" in src)
+        check("unban فوری بدون تأخیر در kick_member باقی نمانده",
+              "ban_chat_member(chat_id, user_id)\n        await client.unban_chat_member" not in src)
+    finally:
+        cancel_pending()
+        bot.save_state = saved_state_fns[0]
+        bot._send_to_owner_pv, bot._send_to_log_channel = saved_log_fns
+        bot.config.clear()
+        bot.config.update(saved_config)
+        reset_state()
+
+
 def test_source_checks(bot):
     section("۹) بررسی‌های سطح سورس")
     src = BOT_FILE.read_text(encoding="utf-8")
@@ -583,6 +970,7 @@ def main():
         test_align_loop(bot)
         test_menus(bot)
         test_handlers(bot)
+        test_add_lock(bot)
         test_source_checks(bot)
         if do_startup:
             # نکته: asyncio.run در پایان کار، لوپ جاری سیاست را None می‌کند. در اجرای
